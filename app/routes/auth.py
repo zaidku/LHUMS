@@ -3,22 +3,41 @@ from flask import Blueprint, request, jsonify
 from flask_jwt_extended import create_access_token, create_refresh_token, jwt_required, get_jwt_identity
 from marshmallow import ValidationError
 from datetime import datetime
-from app import db
+from app import db, limiter, cache
 from app.models.user import User
 from app.models.token import PasswordResetToken, EmailVerificationToken, LoginAttempt
 from app.schemas import user_registration_schema, user_login_schema, user_schema
 from app.utils.email_service import EmailService
 from app.utils.audit import AuditLogger
+from app.utils.validation import (
+    validate_json_input, validate_password_strength,
+    sanitize_string, validate_email
+)
 
 auth_bp = Blueprint('auth', __name__)
 
 
 @auth_bp.route('/register', methods=['POST'])
+@limiter.limit("3 per minute")
+@validate_json_input(required_fields=['username', 'email', 'password'])
 def register():
     """Register a new user."""
     try:
         # Validate request data
         data = user_registration_schema.load(request.get_json())
+        
+        # Additional password strength validation
+        is_valid, error_msg = validate_password_strength(data['password'])
+        if not is_valid:
+            return jsonify({'error': error_msg}), 400
+        
+        # Sanitize inputs
+        data['username'] = sanitize_string(data['username'], max_length=50)
+        data['email'] = sanitize_string(data['email'], max_length=254)
+        if data.get('first_name'):
+            data['first_name'] = sanitize_string(data['first_name'], max_length=100)
+        if data.get('last_name'):
+            data['last_name'] = sanitize_string(data['last_name'], max_length=100)
         
         # Create new user
         user = User(
@@ -55,6 +74,7 @@ def register():
 
 
 @auth_bp.route('/login', methods=['POST'])
+@limiter.limit("5 per minute")
 def login():
     """Authenticate user and return JWT tokens."""
     try:
@@ -167,14 +187,17 @@ def get_current_user():
 
 
 @auth_bp.route('/forgot-password', methods=['POST'])
+@limiter.limit("3 per hour")
+@validate_json_input(required_fields=['email'])
 def forgot_password():
     """Request password reset email."""
     try:
         data = request.get_json()
-        email = data.get('email')
+        email = sanitize_string(data.get('email'), max_length=254)
         
-        if not email:
-            return jsonify({'error': 'Email is required'}), 400
+        # Validate email format
+        if not validate_email(email):
+            return jsonify({'error': 'Invalid email format'}), 400
         
         user = User.query.filter_by(email=email).first()
         
@@ -206,18 +229,19 @@ def forgot_password():
 
 
 @auth_bp.route('/reset-password', methods=['POST'])
+@limiter.limit("5 per hour")
+@validate_json_input(required_fields=['token', 'new_password'])
 def reset_password():
     """Reset password using token."""
     try:
         data = request.get_json()
-        token_string = data.get('token')
+        token_string = sanitize_string(data.get('token'), max_length=200)
         new_password = data.get('new_password')
         
-        if not token_string or not new_password:
-            return jsonify({'error': 'Token and new password are required'}), 400
-        
-        if len(new_password) < 6:
-            return jsonify({'error': 'Password must be at least 6 characters'}), 400
+        # Validate new password strength
+        is_valid, error_msg = validate_password_strength(new_password)
+        if not is_valid:
+            return jsonify({'error': error_msg}), 400
         
         # Find and validate token
         token = PasswordResetToken.query.filter_by(token=token_string).first()
@@ -256,6 +280,7 @@ def reset_password():
 
 @auth_bp.route('/change-password', methods=['POST'])
 @jwt_required()
+@validate_json_input(required_fields=['current_password', 'new_password'])
 def change_password():
     """Change password for authenticated user."""
     try:
@@ -269,11 +294,10 @@ def change_password():
         current_password = data.get('current_password')
         new_password = data.get('new_password')
         
-        if not current_password or not new_password:
-            return jsonify({'error': 'Current and new passwords are required'}), 400
-        
-        if len(new_password) < 6:
-            return jsonify({'error': 'Password must be at least 6 characters'}), 400
+        # Validate new password strength
+        is_valid, error_msg = validate_password_strength(new_password)
+        if not is_valid:
+            return jsonify({'error': error_msg}), 400
         
         # Verify current password
         if not user.check_password(current_password):
@@ -314,6 +338,7 @@ def change_password():
 
 @auth_bp.route('/change-email', methods=['POST'])
 @jwt_required()
+@limiter.limit("5 per hour")
 def change_email():
     """Request email change with verification."""
     try:
@@ -438,6 +463,7 @@ def password_status():
 
 @auth_bp.route('/authorize', methods=['POST'])
 @jwt_required()
+@limiter.limit("100 per minute")
 def authorize():
     """Check user authorization and return attributes.
     
@@ -552,6 +578,7 @@ def get_user_attributes_endpoint():
         return jsonify({'error': str(e)}), 500
 
 
+@cache.memoize(timeout=300)  # Cache for 5 minutes
 def get_user_attributes(user_id, lab_id):
     """Get all attributes for a user in a specific lab.
     
@@ -559,6 +586,8 @@ def get_user_attributes(user_id, lab_id):
     1. Role-based attributes (from their role in the lab)
     2. Direct user attributes (specifically granted)
     3. System admin attributes (if applicable)
+    
+    Results are cached for 5 minutes to improve performance.
     """
     try:
         from app.models.attribute import Attribute, RoleAttribute, UserLabAttribute

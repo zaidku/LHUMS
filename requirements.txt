@@ -8,6 +8,11 @@ Flask-Marshmallow==1.2.1
 Flask-JWT-Extended==4.6.0
 Flask-Mail==0.10.0
 
+# Rate Limiting & Caching
+Flask-Limiter==3.5.0
+Flask-Caching==2.1.0
+redis==5.0.1
+
 # Database
 # For Python 3.13 compatibility, install from git:
 # pip install git+https://github.com/sqlalchemy/sqlalchemy.git@main

@@ -40,6 +40,17 @@ class Config:
     PASSWORD_EXPIRY_DAYS = int(os.getenv('PASSWORD_EXPIRY_DAYS', 90))  # HIPAA requires 90 days
     PASSWORD_HISTORY_COUNT = int(os.getenv('PASSWORD_HISTORY_COUNT', 5))  # Remember last 5 passwords
     PASSWORD_COMPLEXITY_REQUIRED = os.getenv('PASSWORD_COMPLEXITY_REQUIRED', 'true').lower() == 'true'
+    
+    # Redis and Caching
+    REDIS_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/0')
+    CACHE_TYPE = os.getenv('CACHE_TYPE', 'redis')
+    CACHE_REDIS_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/0')
+    CACHE_DEFAULT_TIMEOUT = int(os.getenv('CACHE_DEFAULT_TIMEOUT', 300))  # 5 minutes
+    
+    # Rate Limiting
+    RATELIMIT_STORAGE_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/1')
+    RATELIMIT_STRATEGY = 'fixed-window'
+    RATELIMIT_HEADERS_ENABLED = True
 
 
 class DevelopmentConfig(Config):
