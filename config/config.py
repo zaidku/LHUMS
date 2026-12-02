@@ -3,6 +3,18 @@ import os
 from datetime import timedelta
 
 
+def database_url(default=None):
+    """DATABASE_URL as SQLAlchemy wants it: Neon / Vercel give postgres://, SQLAlchemy needs postgresql://."""
+    url = os.getenv('DATABASE_URL') or os.getenv('POSTGRES_URL') or default
+    if url and url.startswith('postgres://'):
+        url = 'postgresql://' + url[len('postgres://'):]
+    return url
+
+
+# Redis is optional: without REDIS_URL the cache and the rate limits live in memory
+_REDIS = os.getenv('REDIS_URL') or os.getenv('KV_URL')
+
+
 class Config:
     """Base configuration."""
     
@@ -42,13 +54,17 @@ class Config:
     PASSWORD_COMPLEXITY_REQUIRED = os.getenv('PASSWORD_COMPLEXITY_REQUIRED', 'true').lower() == 'true'
     
     # Redis and Caching
-    REDIS_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/0')
-    CACHE_TYPE = os.getenv('CACHE_TYPE', 'redis')
-    CACHE_REDIS_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/0')
+    REDIS_URL = _REDIS
+    CACHE_TYPE = os.getenv('CACHE_TYPE', 'RedisCache' if _REDIS else 'SimpleCache')
+    CACHE_REDIS_URL = _REDIS
     CACHE_DEFAULT_TIMEOUT = int(os.getenv('CACHE_DEFAULT_TIMEOUT', 300))  # 5 minutes
     
     # Rate Limiting
-    RATELIMIT_STORAGE_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/1')
+    RATELIMIT_STORAGE_URI = _REDIS or 'memory://'
+    RATELIMIT_STORAGE_URL = RATELIMIT_STORAGE_URI
+
+    # Browsers allowed to call the API (comma separated); the ecosystem's own sites by default
+    CORS_ORIGINS = [o.strip() for o in os.getenv('CORS_ORIGINS', 'https://crownflow.app,https://bench.linkstechnologies.io').split(',') if o.strip()]
     RATELIMIT_STRATEGY = 'fixed-window'
     RATELIMIT_HEADERS_ENABLED = True
 
@@ -57,10 +73,7 @@ class DevelopmentConfig(Config):
     """Development configuration."""
     
     DEBUG = True
-    SQLALCHEMY_DATABASE_URI = os.getenv(
-        'DATABASE_URL',
-        'sqlite:///ums_dev.db'
-    )
+    SQLALCHEMY_DATABASE_URI = database_url('sqlite:///ums_dev.db')
     SQLALCHEMY_ECHO = True
 
 
@@ -68,14 +81,16 @@ class ProductionConfig(Config):
     """Production configuration."""
     
     DEBUG = False
-    SQLALCHEMY_DATABASE_URI = os.getenv('DATABASE_URL')
+    SQLALCHEMY_DATABASE_URI = database_url()
+    # serverless: short-lived connections that are checked before use (Neon closes idle ones)
+    SQLALCHEMY_ENGINE_OPTIONS = {'pool_pre_ping': True, 'pool_recycle': 280, 'pool_size': 1, 'max_overflow': 2}
     
     # Ensure secret keys are set in production
     @classmethod
     def init_app(cls, app):
         if not os.getenv('SECRET_KEY'):
             raise ValueError('SECRET_KEY must be set in production')
-        if not os.getenv('DATABASE_URL'):
+        if not database_url():
             raise ValueError('DATABASE_URL must be set in production')
 
 

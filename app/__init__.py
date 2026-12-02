@@ -51,19 +51,24 @@ def create_app(config_name='development'):
         'CACHE_DEFAULT_TIMEOUT': app.config.get('CACHE_DEFAULT_TIMEOUT', 300)
     }
     
-    if cache_config['CACHE_TYPE'] == 'redis':
+    if cache_config['CACHE_TYPE'] in ('redis', 'RedisCache'):
         cache_config['CACHE_REDIS_URL'] = app.config.get('CACHE_REDIS_URL')
         try:
             app.config.update(cache_config)
             cache.init_app(app)
         except Exception:
             # Fallback to simple cache if Redis is not available
-            app.config['CACHE_TYPE'] = 'simple'
+            app.config['CACHE_TYPE'] = 'SimpleCache'
             cache.init_app(app)
     else:
         app.config.update(cache_config)
         cache.init_app(app)
     
+    # Browsers on the ecosystem's sites (CrownFlow, Bench) may call the API
+    from flask_cors import CORS
+    CORS(app, origins=app.config.get('CORS_ORIGINS') or [], supports_credentials=False,
+         allow_headers=['Content-Type', 'Authorization'], methods=['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'])
+
     # Register blueprints
     from app.routes.auth import auth_bp
     from app.routes.users import users_bp
